@@ -1,0 +1,23 @@
+# Crocantoso Kitchen — PWA v5.1
+
+## Contenido
+- `index.html`: aplicación Crocantoso Kitchen v5.1.
+- `manifest.webmanifest`: identidad e instalación como aplicación.
+- `sw.js`: caché de recursos para apertura sin conexión después de la primera carga.
+- `icons/`: iconos de instalación 192 y 512 px.
+
+## Publicación
+Publica el contenido de esta carpeta en la raíz de un sitio HTTPS (por ejemplo, GitHub Pages).
+No abras `index.html` como `file://` para instalar la PWA: Chrome requiere HTTPS o localhost para manifest y Service Worker.
+
+## Instalación en Android
+1. Abre la URL HTTPS publicada directamente en Chrome.
+2. Espera a que termine la primera carga.
+3. Abre el menú ⋮ de Chrome.
+4. Selecciona “Instalar aplicación” o “Añadir a pantalla de inicio”.
+5. Confirma la instalación.
+
+## Datos
+Los datos de Crocantoso Kitchen se guardan en el almacenamiento local del navegador. Al cambiar de `file://` a un dominio HTTPS, Chrome considera que es otro origen y no comparte automáticamente esos datos.
+Antes de migrar, exporta el respaldo JSON desde la versión actual. Después de instalar la PWA, importa ese respaldo desde la aplicación.
+El modo sin conexión se habilita después de que la aplicación se haya cargado correctamente al menos una vez.
