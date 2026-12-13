@@ -2,12 +2,10 @@
   "id": "./",
   "name": "Crocantoso Kitchen",
   "short_name": "Crocantoso",
-  "description": "Gestión de recetas, compras, inventario, producción, empacado y ventas.",
-  "lang": "es-CL",
+  "description": "Gestión de inventario, producción, costos y ventas de Crocantoso Kitchen.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "any",
   "background_color": "#10110f",
   "theme_color": "#10110f",
   "icons": [
