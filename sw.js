@@ -1,4 +1,4 @@
-const CACHE_NAME = "crocantoso-kitchen-v5-3-6";
+const CACHE_NAME = "crocantoso-kitchen-v5-3-7";
 const APP_SHELL = [
   "./",
   "./index.html",

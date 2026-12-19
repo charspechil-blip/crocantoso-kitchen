@@ -1,7 +1,7 @@
-# Crocantoso Kitchen — PWA v5.1
+# Crocantoso Kitchen — PWA v5.3.7
 
 ## Contenido
-- `index.html`: aplicación Crocantoso Kitchen v5.1.
+- `index.html`: aplicación Crocantoso Kitchen v5.3.7.
 - `manifest.webmanifest`: identidad e instalación como aplicación.
 - `sw.js`: caché de recursos para apertura sin conexión después de la primera carga.
 - `icons/`: iconos de instalación 192 y 512 px.
@@ -21,3 +21,15 @@ No abras `index.html` como `file://` para instalar la PWA: Chrome requiere HTTPS
 Los datos de Crocantoso Kitchen se guardan en el almacenamiento local del navegador. Al cambiar de `file://` a un dominio HTTPS, Chrome considera que es otro origen y no comparte automáticamente esos datos.
 Antes de migrar, exporta el respaldo JSON desde la versión actual. Después de instalar la PWA, importa ese respaldo desde la aplicación.
 El modo sin conexión se habilita después de que la aplicación se haya cargado correctamente al menos una vez.
+
+## Cambios en 5.3.7
+- Precios y ventas utilizan el producto comercial del lote. Los informes usan la hora local.
+- El consumo de rellenos suma las filas repetidas. La reserva conserva los materiales por bolsa y la procedencia de las unidades.
+- Se validan los respaldos antes de guardarlos. Una lista de recetas reemplaza solo las formulaciones.
+- En navegadores con Web Locks, una sola ventana puede editar los datos del mismo sitio. Para cambiar de ventana, cierra la primera y recarga la segunda. En navegadores sin esa función, evita trabajar en paralelo.
+- La actualización conserva el almacenamiento del mismo sitio. Exporta una copia antes de actualizar. Comprueba el inventario físico si ya hubo errores de consumo con la versión anterior.
+
+## Pruebas locales
+Con Python 3, Playwright y Chromium instalados, ejecuta desde el directorio del proyecto
+    python3 tests/regresion.py
+Las pruebas usan datos de ejemplo y perfiles temporales aislados.

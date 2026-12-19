@@ -5,7 +5,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
-<title>Crocantoso Kitchen v5.3.6 · Inventario y producción</title>
+<title>Crocantoso Kitchen v5.3.7 · Inventario y producción</title>
 <style>
 :root{color-scheme:dark;--bg:#10110f;--panel:#191b18;--panel2:#222520;--line:#30342e;--text:#f4f5f1;--muted:#a5aaa0;--green:#53d17a;--red:#ff7777;--amber:#f0b94a;--radius:20px;font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
 *{box-sizing:border-box}
@@ -254,6 +254,10 @@ input:focus-visible,select:focus-visible{border-color:#7ed99a;box-shadow:0 0 0 3
 </style>
 </head>
 <body>
+<aside id="writeNotice" role="alert" class="purchase-summary hidden">
+  <span id="writeReason"></span>
+  <button class="btn smallbtn" id="retryWrite">Recargar</button>
+</aside>
 <main class="app">
   <header class="top">
     <div class="brand">
@@ -886,13 +890,45 @@ input:focus-visible,select:focus-visible{border-color:#7ed99a;box-shadow:0 0 0 3
     </div>
   </section>
 
-  <div class="footer-note">Crocantoso Kitchen v5.3.6 · Inventario y producción · Datos guardados localmente en este navegador.</div>
+  <div class="footer-note">Crocantoso Kitchen v5.3.7 · Inventario y producción · Datos guardados localmente en este navegador.</div>
 </main>
 
 <div id="modalRoot"></div>
 <div id="toastRoot" aria-live="polite"></div>
 
 <script>
+// Una sola pestaña escribe en las colecciones compartidas de este origen.
+let canWrite=!navigator.locks,releaseWriter;
+function readOnly(reason){
+ canWrite=false;
+ document.getElementById('writeReason').textContent=reason;
+ document.getElementById('writeNotice').classList.remove('hidden');
+ document.querySelector('main').inert=true;
+ document.getElementById('modalRoot').inert=true;
+}
+document.getElementById('retryWrite').onclick=()=>location.reload();
+if(navigator.locks){
+ document.querySelector('main').inert=true;
+ navigator.locks.request('crocantoso-kitchen:writer',{ifAvailable:true},lock=>{
+  if(!lock){
+   readOnly('Crocantoso está abierto en otra pestaña. Cierra la otra ventana y recarga esta para editar.');
+   return;
+  }
+  canWrite=true;
+  initializeStorage();
+  document.querySelector('main').inert=false;
+  return new Promise(resolve=>{releaseWriter=resolve});
+ }).catch(()=>readOnly('No se pudo habilitar la escritura. Recarga antes de registrar operaciones.'));
+ window.addEventListener('pagehide',()=>{canWrite=false;releaseWriter?.()});
+ window.addEventListener('pageshow',event=>{if(event.persisted)location.reload()});
+}
+// También detecta cambios desde una versión anterior o un navegador sin Web Locks.
+window.addEventListener('storage',e=>{
+ if(e.storageArea===localStorage&&(!e.key||/^(crocantoso_|formulador_)/.test(e.key))){
+  readOnly('Los datos cambiaron en otra ventana. Recarga para trabajar con el inventario actualizado.');
+ }
+});
+const TRADITIONAL_PRODUCT='Tequeño tradicional';
 const starter={id:'starter',name:'Masa base',baseName:'Harina de trigo',baseAmount:1000,ingredients:[{name:'Harina',amount:1000},{name:'Agua',amount:400},{name:'Huevo batido',amount:50},{name:'Margarina',amount:130},{name:'Azúcar',amount:25},{name:'Sal',amount:18},{name:'Polvo para hornear',amount:8}]};
 let recipes=load(),activeId=recipes[0]?.id||starter.id,displayUnit='g',currentBase=1000,editingId=null,showTechCols=false;
 let production=loadProduction();
@@ -916,7 +952,17 @@ function saveProduction(){return safeSet('formulador_production',JSON.stringify(
 let purchases=loadJson('crocantoso_purchases'),packs=loadJson('crocantoso_packs'),lotCosts=loadJson('crocantoso_lot_costs'),packagingRecords=loadJson('crocantoso_packaging_records');
 let inventoryCatalog=loadJson('crocantoso_inventory_catalog'),inventoryAdjustments=loadJson('crocantoso_inventory_adjustments'),physicalCounts=loadJson('crocantoso_physical_counts');
 let sales=loadJson('crocantoso_sales');
-function saveSales(){return safeSet('crocantoso_sales',JSON.stringify(sales))}
+let storedSales=JSON.stringify(sales);
+function saveSales(){
+ if(JSON.stringify(loadJson('crocantoso_sales'))!==storedSales){
+  readOnly('Hay ventas nuevas en otra ventana. Recarga y revisa la caja antes de continuar.');
+  return false;
+ }
+ const next=JSON.stringify(sales);
+ if(!safeSet('crocantoso_sales',next))return false;
+ storedSales=next;
+ return true;
+}
 let salesPrices=loadJson('crocantoso_sales_prices');
 let editingSalesPriceId=null;
 function saveSalesPrices(){return safeSet('crocantoso_sales_prices',JSON.stringify(salesPrices))}
@@ -946,8 +992,14 @@ function normalizeOperationalWaterRecords(){
  });
  if(draftsChanged)saveDrafts();if(productionChanged)saveProduction();
 }
-normalizeOperationalWaterRecords();
-production.forEach((lot,index)=>{if(!lot.lotCode)lot.lotCode='CK-'+String(index+1).padStart(4,'0')});saveProduction();
+function initializeStorage(){
+ normalizeOperationalWaterRecords();
+ if(production.some(lot=>!lot.lotCode)){
+  production.forEach((lot,index)=>{if(!lot.lotCode)lot.lotCode='CK-'+String(index+1).padStart(4,'0')});
+  saveProduction();
+ }
+ ensureInventoryCatalog();saveInventoryMeta();
+}
 
 function loadJson(k){try{const v=JSON.parse(localStorage.getItem(k));return Array.isArray(v)?v:[]}catch{return []}}
 function persistCosts(){return safeSet('crocantoso_purchases',JSON.stringify(purchases))&&safeSet('crocantoso_packs',JSON.stringify(packs))&&safeSet('crocantoso_lot_costs',JSON.stringify(lotCosts))&&safeSet('crocantoso_packaging_records',JSON.stringify(packagingRecords))}
@@ -979,24 +1031,40 @@ function renderFillingManagement(){
  if(recipeSel){const prior=recipeSel.value;recipeSel.innerHTML=recipes.map(r=>`<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('');if(recipes.some(r=>r.id===prior))recipeSel.value=prior;}
  const formatList=document.getElementById('productFormatList');
  if(formatList)formatList.innerHTML=productFormats.length?productFormats.map(f=>{const recipe=recipes.find(r=>r.id===f.recipeId);return `<div class="cost-row"><span><b>${esc(f.name)}</b><br><small class="muted">Masa: ${esc(recipe?.name||'Receta no disponible')} · ${f.lengthCm?`${f.lengthCm} cm`:'Sin longitud definida'}</small></span><button class="btn smallbtn ghost" data-delete-format="${esc(f.id)}">Eliminar</button></div>`}).join(''):'<div class="empty">Todavía no hay formatos. Crea, por ejemplo, tradicional 7 cm o jumbo 10 cm.</div>';
- formatList?.querySelectorAll('[data-delete-format]').forEach(b=>b.onclick=()=>{const f=productFormats.find(x=>x.id===b.dataset.deleteFormat);if(!f)return;if(productVariants.some(v=>v.formatId===f.id)||production.some(l=>l.productFormatId===f.id)){toast('El formato tiene composiciones o lotes asociados y no se puede eliminar');return}if(!confirm('¿Eliminar este formato?'))return;productFormats=productFormats.filter(x=>x.id!==f.id);saveFillingData();renderFillingManagement()});
+ formatList?.querySelectorAll('[data-delete-format]').forEach(b=>b.onclick=()=>{const f=productFormats.find(x=>x.id===b.dataset.deleteFormat);if(!f)return;if(productVariants.some(v=>v.formatId===f.id)||production.some(l=>l.productFormatId===f.id)){toast('El formato tiene composiciones o lotes asociados y no se puede eliminar');return}if(!confirm('¿Eliminar este formato?'))return;const old=productFormats;productFormats=productFormats.filter(x=>x.id!==f.id);if(!saveTogether(saveFillingData,()=>{productFormats=old}))return;renderFillingManagement()});
  const variantList=document.getElementById('productVariantList');
  if(variantList)variantList.innerHTML=productVariants.length?productVariants.map(v=>{const format=productFormats.find(f=>f.id===v.formatId),recipe=recipes.find(r=>r.id===format?.recipeId||r.id===v.recipeId);return `<div class="cost-row"><span><b>${esc(format?.name||'Formato histórico')} · ${esc(v.name)}</b><br><small class="muted">Masa: ${esc(recipe?.name||'Receta no disponible')} · ${(v.fillings||[]).map(x=>{const f=fillingCatalog.find(z=>z.id===x.fillingId);return `${esc(f?.name||'Relleno')} ${Number(x.gramsPerUnit||0)} g/u`}).join(' + ')}</small></span><button class="btn smallbtn ghost" data-delete-variant="${esc(v.id)}">Eliminar</button></div>`}).join(''):'<div class="empty">Todavía no hay composiciones comerciales.</div>';
- variantList?.querySelectorAll('[data-delete-variant]').forEach(b=>b.onclick=()=>{const v=productVariants.find(x=>x.id===b.dataset.deleteVariant);if(!v)return;if(production.some(l=>l.productVariantId===v.id)){toast('La composición tiene lotes asociados y no se puede eliminar');return}if(!confirm('¿Eliminar esta composición?'))return;productVariants=productVariants.filter(x=>x.id!==v.id);saveFillingData();renderFillingManagement();renderSalesPrices()});
+ variantList?.querySelectorAll('[data-delete-variant]').forEach(b=>b.onclick=()=>{const v=productVariants.find(x=>x.id===b.dataset.deleteVariant);if(!v)return;if(production.some(l=>l.productVariantId===v.id)){toast('La composición tiene lotes asociados y no se puede eliminar');return}if(!confirm('¿Eliminar esta composición?'))return;const old=productVariants;productVariants=productVariants.filter(x=>x.id!==v.id);if(!saveTogether(saveFillingData,()=>{productVariants=old}))return;renderFillingManagement();renderSalesPrices()});
  const formatSel=document.getElementById('variantFormat');
  if(formatSel){const old=formatSel.value;formatSel.innerHTML=productFormats.map(f=>`<option value="${esc(f.id)}">${esc(f.name)}</option>`).join('');if(productFormats.some(f=>f.id===old))formatSel.value=old;}
  const rows=document.getElementById('variantFillingRows');
  if(rows&&!rows.dataset.ready){rows.dataset.ready='1';rows.innerHTML=[0,1,2,3].map(i=>`<div class="purchase-grid" style="margin:7px 0"><select class="field variant-fill-id" aria-label="Relleno ${i+1}"><option value="">Sin relleno</option>${fillingCatalog.map(f=>`<option value="${esc(f.id)}">${esc(f.name)}</option>`).join('')}</select><input class="field variant-fill-qty" type="number" min="0" step="any" placeholder="Gramos por unidad"></div>`).join('');}
  else if(rows){rows.querySelectorAll('.variant-fill-id').forEach(sel=>{const old=sel.value;sel.innerHTML='<option value="">Sin relleno</option>'+fillingCatalog.map(f=>`<option value="${esc(f.id)}">${esc(f.name)}</option>`).join('');if(fillingCatalog.some(f=>f.id===old))sel.value=old;});}
+ renderProductionVariants();
+}
+function renderProductionVariants(){
  const prodSel=document.getElementById('productionVariant');
- if(prodSel){const old=prodSel.value;prodSel.innerHTML='<option value="">Tequeño tradicional (sin composición configurada)</option>'+productVariants.map(v=>{const f=productFormats.find(x=>x.id===v.formatId),legacy=!(v.fillings||[]).every(x=>Number(x.gramsPerUnit)>0);return `<option value="${esc(v.id)}" ${legacy?'disabled':''}>${esc(f?.name||'Formato histórico')} · ${esc(v.name)}${legacy?' (configuración anterior)':''}</option>`}).join('');if(productVariants.some(v=>v.id===old))prodSel.value=old;}
+ const draft=drafts.find(d=>d.id===activeDraftId);
+ const variants=productVariants.filter(v=>{
+  const format=productFormats.find(f=>f.id===v.formatId);
+  return !draft||(format?.recipeId||v.recipeId)===draft.recipeId;
+ });
+ if(prodSel){const old=prodSel.value;prodSel.innerHTML='<option value="">Tequeño tradicional (sin composición configurada)</option>'+variants.map(v=>{const f=productFormats.find(x=>x.id===v.formatId),legacy=!(v.fillings||[]).every(x=>Number(x.gramsPerUnit)>0);return `<option value="${esc(v.id)}" ${legacy?'disabled':''}>${esc(f?.name||'Formato histórico')} · ${esc(v.name)}${legacy?' (configuración anterior)':''}</option>`}).join('');if(variants.some(v=>v.id===old))prodSel.value=old;}
+}
+// Una composición guardada puede repetir el mismo relleno en varias filas.
+function combinedFillings(rows){
+ const grams=new Map();
+ for(const row of rows||[]){
+  grams.set(row.fillingId,(grams.get(row.fillingId)||0)+Number(row.gramsPerUnit||0));
+ }
+ return [...grams].map(([fillingId,gramsPerUnit])=>({fillingId,gramsPerUnit}));
 }
 function renderVariantUsage(){
  const box=document.getElementById('productionVariantUsage'),variant=productVariants.find(v=>v.id===document.getElementById('productionVariant')?.value);
  if(!box)return;
  if(!variant){box.innerHTML='';return}
  const units=Number(document.getElementById('productionUnits')?.value)||0;
- const rows=(variant.fillings||[]).map(x=>{const f=fillingCatalog.find(z=>z.id===x.fillingId),per=Number(x.gramsPerUnit||0),need=units*per,stock=f?fillingStock(f).left:0;return `<div class="cost-row"><span><b>${esc(f?.name||'Relleno')}</b><br><small class="muted">${fmtG(per)} por unidad × ${units} unidades</small></span><strong style="${need>stock?'color:var(--red)':''}">${fmtG(need)} / ${fmtG(stock)} g</strong></div>`}).join('');
+ const rows=combinedFillings(variant.fillings).map(x=>{const f=fillingCatalog.find(z=>z.id===x.fillingId),per=Number(x.gramsPerUnit||0),need=units*per,stock=f?fillingStock(f).left:0;return `<div class="cost-row"><span><b>${esc(f?.name||'Relleno')}</b><br><small class="muted">${fmtG(per)} por unidad × ${units} unidades</small></span><strong style="${need>stock?'color:var(--red)':''}">${fmtG(need)} / ${fmtG(stock)} g</strong></div>`}).join('');
  box.innerHTML=`<div class="purchase-summary"><b>Consumo calculado de rellenos</b>${rows}</div>`;
 }
 function weightedCheeseStick(){const count=cheesePurchases.reduce((s,p)=>s+Number(p.sticks||0),0),cost=cheesePurchases.reduce((s,p)=>s+Number(p.price||0)+Number(p.transport||0),0);return {count,cost,unit:count?cost/count:null,purchases:cheesePurchases.length}}
@@ -1006,18 +1074,23 @@ function cheeseStock(){
  const adj=inventoryCatalog.filter(i=>i.category==='cheese').reduce((n,i)=>n+adjustmentDelta(i),0);return {bought,used,left:bought-used+adj};
 }
 function packUsedCount(pack){
- if(!pack)return 0;
- let used=0;
- packagingRecords.forEach(r=>{
-  const pres=recordPresentations(r);
-  const countedFromPres=pres.reduce((sum,p)=>{
-   const match=(pack.kind==='roll'&&(p.rollId===pack.id||(!p.rollId&&r.rollId===pack.id)))||(pack.kind==='label'&&(p.labelId===pack.id||(!p.labelId&&r.labelId===pack.id)));
-   return sum+(match?Number(p.packages||0):0);
-  },0);
-  if(countedFromPres>0)used+=countedFromPres;
-  else if((pack.kind==='roll'&&r.rollId===pack.id)||(pack.kind==='label'&&r.labelId===pack.id))used+=Number(r.packages||0);
- });
- return used;
+ if(!pack||!['roll','label'].includes(pack.kind))return 0;
+ const field=pack.kind==='roll'?'rollId':'labelId';
+ return packagingRecords.reduce((total,record)=>{
+  const presentations=recordPresentations(record);
+  if(!presentations.length)return total+(record[field]===pack.id?Number(record.packages||0):0);
+  for(const p of presentations){
+   // Las bolsas antiguas heredan el material de su presentación o del lote.
+   const snapshots=p.packagePackagingSnapshots||[],count=Number(p.packages||0);
+   const fallback=p[field]||record[field];
+   const known=Math.min(count,snapshots.length);
+   for(let i=0;i<known;i++){
+    if((snapshots[i]?.[field]||fallback)===pack.id)total++;
+   }
+   if(fallback===pack.id)total+=count-known;
+  }
+  return total;
+ },0);
 }
 function catalogPack(item){
  if(item.sourcePackId)return packs.find(p=>p.id===item.sourcePackId);
@@ -1052,7 +1125,7 @@ function uid(){
  return 'id-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10);
 }
 function saveTogether(write,restore){
- const before=new Map();
+ const before=new Map(),previousSales=storedSales;
  writeJournal=before;
  try{
   if(write())return true;
@@ -1063,11 +1136,13 @@ function saveTogether(write,restore){
   try{if(value===null)localStorage.removeItem(key);else localStorage.setItem(key,value)}
   catch{failed=true}
  }
+ storedSales=previousSales;
  restore();
  toast(failed?'No se pudo revertir todo. Verifica el inventario antes de continuar.':'Operación cancelada. Se mantienen los datos anteriores.');
  return false;
 }
 function safeSet(k,v){
+ if(!canWrite){toast('No se guardó. Revisa el aviso de la pestaña y vuelve a cargar.');return false}
  try{
   if(writeJournal&&!writeJournal.has(k)){
    const previous=localStorage.getItem(k);
@@ -1307,7 +1382,16 @@ function openPendingUnitsDialog(recipeKey){
     presentation.packageUnitCosts=Array.isArray(presentation.packageUnitCosts)?presentation.packageUnitCosts:[];
     presentation.packageSources=Array.isArray(presentation.packageSources)?presentation.packageSources:[];
     while(presentation.packageUnitCosts.length<already)presentation.packageUnitCosts.push(legacyUnitCost);
-    while(presentation.packageSources.length<already)presentation.packageSources.push([]);
+    while(presentation.packageSources.length<already){
+     const lot=current[0].lot,unitProductionCost=Number(target.unitProductionCost||0);
+     presentation.packageSources.push([{lotId:lot.id,lotCode:lotCode(lot),units:item.size,
+      unitProductionCost,cost:item.size*unitProductionCost}]);
+    }
+    const materials=presentation.packagePackagingSnapshots??=[];
+    while(materials.length<already){
+     materials.push({rollId:presentation.rollId||target.rollId,labelId:presentation.labelId||target.labelId,
+      costComplete:lotMissingMassPrices(current[0].lot).length===0});
+    }
     for(let i=0;i<item.packages;i++){
      const allocation=takeFifo(item.size),productionCost=allocation.reduce((n,x)=>n+x.cost,0),unitProductionCost=productionCost/item.size,packageCost=productionCost+c.bagCost+c.labelCost;
      presentation.packages=Number(presentation.packages||0)+1;presentation.units=Number(presentation.units||0)+item.size;
@@ -1316,7 +1400,8 @@ function openPendingUnitsDialog(recipeKey){
      presentation.unitProductionCost=unitProductionCost;presentation.unitCost=packageCost;
      presentation.bagCost=Number(presentation.bagCost||0)+c.bagCost;presentation.labelCost=Number(presentation.labelCost||0)+c.labelCost;
      presentation.packagingCost=Number(presentation.packagingCost||0)+c.bagCost+c.labelCost;
-     presentation.rollId=c.roll.id;presentation.labelId=c.label.id;
+     materials.push({rollId:c.roll.id,labelId:c.label.id,
+      costComplete:allocation.every(a=>!lotMissingMassPrices(production.find(l=>l.id===a.lotId)).length)});
      allocation.forEach(x=>allPackageSourceCodes.add(x.lotCode));
     }
    });
@@ -1426,7 +1511,7 @@ function renderDraftProduction(){
  if(prev){banner.classList.remove('hidden');banner.innerHTML=`<b>Recordatorio Kaizen (${esc(lotCode(prev))}):</b> ${esc(prev.kaizenNote)}`}
  else banner.classList.add('hidden');
 
- const gv=id=>Math.max(0,Number(document.getElementById(id)?.value)||0),extras=gv('productionLabor')+gv('productionEnergy')+gv('productionWater'),variant=productVariants.find(v=>v.id===document.getElementById('productionVariant')?.value),format=productFormats.find(f=>f.id===variant?.formatId),units=gv('productionUnits'),fillingUsage=(variant?.fillings||[]).map(x=>{const f=fillingCatalog.find(z=>z.id===x.fillingId),grams=units*Number(x.gramsPerUnit||0);return {fillingId:x.fillingId,name:f?.name||'Relleno',grams,gramsPerUnit:Number(x.gramsPerUnit||0),unitCost:fillingUnitCost(x.fillingId)}}),fillingCost=fillingUsage.reduce((n,x)=>n+x.grams*(x.unitCost||0),0),fillingShort=fillingUsage.filter(x=>{const f=fillingCatalog.find(z=>z.id===x.fillingId);return !f||x.grams>fillingStock(f).left}),stageTotal=d.massCost.total+fillingCost+extras,goodIn=Math.max(0,units-gv('productionDefects')),unitWeight=gv('productionUnitWeight'),fillWeight=fillingUsage.reduce((n,x)=>n+x.gramsPerUnit,0),doughPerUnit=unitWeight>0?Math.max(0,unitWeight-fillWeight):null;
+ const gv=id=>Math.max(0,Number(document.getElementById(id)?.value)||0),extras=gv('productionLabor')+gv('productionEnergy')+gv('productionWater'),variant=productVariants.find(v=>v.id===document.getElementById('productionVariant')?.value),format=productFormats.find(f=>f.id===variant?.formatId),units=gv('productionUnits'),fillingUsage=combinedFillings(variant?.fillings).map(x=>{const f=fillingCatalog.find(z=>z.id===x.fillingId),grams=units*Number(x.gramsPerUnit||0);return {fillingId:x.fillingId,name:f?.name||'Relleno',grams,gramsPerUnit:Number(x.gramsPerUnit||0),unitCost:fillingUnitCost(x.fillingId)}}),fillingCost=fillingUsage.reduce((n,x)=>n+x.grams*(x.unitCost||0),0),fillingShort=fillingUsage.filter(x=>{const f=fillingCatalog.find(z=>z.id===x.fillingId);return !f||x.grams>fillingStock(f).left}),stageTotal=d.massCost.total+fillingCost+extras,goodIn=Math.max(0,units-gv('productionDefects')),unitWeight=gv('productionUnitWeight'),fillWeight=fillingUsage.reduce((n,x)=>n+x.gramsPerUnit,0),doughPerUnit=unitWeight>0?Math.max(0,unitWeight-fillWeight):null;
  renderVariantUsage();
  document.getElementById('productionCostPreview').classList.remove('hidden');
  document.getElementById('productionCostPreview').innerHTML=`<div class="cost-row"><span>Formato</span><strong>${esc(format?.name||'Tequeño tradicional')}</strong></div><div class="cost-row"><span>Costo masa + rellenos</span><strong>${money(d.massCost.total+fillingCost)}</strong></div>${fillingUsage.map(x=>`<div class="cost-row"><span>${esc(x.name)} · ${fmtG(x.grams)} g</span><strong>${money(x.grams*(x.unitCost||0))}</strong></div>`).join('')}${doughPerUnit!==null?`<div class="cost-row"><span>Masa estimada por unidad</span><strong>${fmtG(doughPerUnit)} g</strong></div><div class="cost-row"><span>Masa estimada total</span><strong>${fmtG(doughPerUnit*units)} g</strong></div><div class="cost-row"><span>Masa preparada en el lote</span><strong>${fmtG(d.baseUsed)} g</strong></div>`:''}<div class="cost-row"><span>Mano de obra, energía y agua</span><strong>${money(extras)}</strong></div><div class="total"><b>Costo acumulado del lote</b><strong>${money(stageTotal)}</strong></div>${goodIn>0?`<div class="cost-row"><span>Costo unitario (${goodIn} buenas)</span><strong>${money(stageTotal/goodIn)}</strong></div>`:''}${fillingShort.length?`<p class="small" style="color:var(--red);margin:6px 0 0">⚠️ Stock insuficiente: ${fillingShort.map(x=>esc(x.name)).join(', ')}.</p>`:''}${d.massCost.missing.length?`<p class="small" style="color:var(--amber);margin:6px 0 0">Precios pendientes: ${d.massCost.missing.map(esc).join(', ')}.</p>`:''}`;
@@ -1451,7 +1536,7 @@ function openProductionLotDetail(lotId){
 }
 
 function renderProduction(){
- renderDraftProduction();
+ renderProductionVariants();renderDraftProduction();
  const allRuns=production.filter(x=>Number(x.baseUsed)>0&&Number(x.units)>0),runs=allRuns.filter(x=>x.recipeId===activeId),count=runs.length;
  document.getElementById('productionCount').textContent=allRuns.length+' '+(allRuns.length===1?'lote':'lotes');
  const est=document.getElementById('yieldEstimate'),detail=document.getElementById('yieldDetail');
@@ -1479,7 +1564,7 @@ function renderProduction(){
 }
 
 function populateReportProducts(){const sel=document.getElementById('reportProduct'),prior=sel.value;sel.innerHTML='<option value="all">Todos los productos</option>'+[...new Set(production.map(x=>x.recipeId))].map(id=>{const run=production.find(x=>x.recipeId===id);return `<option value="${esc(id)}">${esc(run?.recipeName||'Producto')}</option>`}).join('');if([...sel.options].some(o=>o.value===prior))sel.value=prior;}
-function reportRuns(){const month=document.getElementById('reportMonth').value,product=document.getElementById('reportProduct').value;return production.filter(x=>(!month||String(x.date).slice(0,7)===month)&&(product==='all'||x.recipeId===product))}
+function reportRuns(){const month=document.getElementById('reportMonth').value,product=document.getElementById('reportProduct').value;return production.filter(x=>(!month||localDate(new Date(x.date)).slice(0,7)===month)&&(product==='all'||x.recipeId===product))}
 function renderReport(){
  const runs=reportRuns(),units=runs.reduce((a,x)=>a+Number(x.units||0),0),base=runs.reduce((a,x)=>a+Number(x.baseUsed||0),0),defects=runs.reduce((a,x)=>a+Number(x.defects||0),0);
  document.getElementById('reportUnits').textContent=units.toLocaleString('es-CL');
@@ -1681,27 +1766,46 @@ function allocateCommonInventory(productName,baseSize,bonusSize=0,saleCount=1){
 
 function summarizeSaleSources(consumed){
  const map=new Map();
- consumed.forEach(pkg=>(pkg.packageSources||[]).forEach(source=>{
-  const key=source.lotId||source.lotCode||'unknown';
-  const current=map.get(key)||{lotId:source.lotId||null,lotCode:source.lotCode||'Lote',units:0,cost:0};
-  current.units+=Number(source.units||0);current.cost+=Number(source.cost||0);map.set(key,current);
- }));
+ consumed.forEach(pkg=>{
+  const sources=(pkg.packageSources||[]).flat().filter(Boolean);
+  if(!sources.length&&pkg.stockLotId){
+   const lot=production.find(l=>l.id===pkg.stockLotId),record=packagingForLot(pkg.stockLotId);
+   const units=Number(pkg.size)*Number(pkg.quantity);
+   if(lot&&record&&!record.pooledPackaging)sources.push({lotId:lot.id,lotCode:lotCode(lot),units,cost:units*Number(record.unitProductionCost||0)});
+  }
+  sources.forEach(source=>{
+   const key=source.lotId||source.lotCode||'unknown';
+   const current=map.get(key)||{lotId:source.lotId||null,lotCode:source.lotCode||'Lote',units:0,cost:0};
+   current.units+=Number(source.units||0);current.cost+=Number(source.cost||0);map.set(key,current);
+  });
+ });
  return [...map.values()];
 }
 
 function renderSalesPrices(){
- const product=document.getElementById('priceProduct'),current=product.value,names=[...new Set([...recipes.map(r=>r.name),...productVariants.map(v=>{const f=productFormats.find(x=>x.id===v.formatId);return f?`${f.name} · ${v.name}`:v.name})])];
- product.innerHTML=names.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('');if(names.includes(current))product.value=current;
+ const product=document.getElementById('priceProduct'),current=product.value;
+ const names=[...new Set([
+  ...production.map(l=>l.productName||l.recipeName),
+  TRADITIONAL_PRODUCT,
+  ...productVariants.map(v=>{
+   const format=productFormats.find(f=>f.id===v.formatId);
+   return format?format.name+' · '+v.name:v.name;
+  }),
+  ...salesPrices.map(p=>p.productName)
+ ].filter(Boolean))];
+ product.innerHTML=names.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('');
+ if(names.includes(current))product.value=current;
  const list=document.getElementById('salesPriceList');
  list.innerHTML=salesPrices.length?salesPrices.slice().reverse().map(p=>`<div class="sales-card"><div class="sales-card-head"><div><h3>${esc(p.productName)} · ${esc(p.name)}</h3><div class="sales-meta">${p.packSize} unid. cobradas · ${p.bonusUnits||0} regalo · <b>${money(p.amount)}</b></div></div><span class="status-chip">${p.active===false?'Inactivo':p.isPromo?'Promo':'Activo'}</span></div><div class="sales-meta">Margen al crear: ${p.marginAtCreation===undefined?'—':Number(p.marginAtCreation).toFixed(1)+'%'}</div><div class="sales-actions"><button class="btn ghost smallbtn" data-price-edit="${esc(p.id)}">Editar</button><button class="btn ghost smallbtn" data-price-toggle="${esc(p.id)}">${p.active===false?'Activar':'Desactivar'}</button><button class="btn ghost smallbtn" data-price-delete="${esc(p.id)}">Eliminar</button></div></div>`).join(''):'<div class="empty">Todavía no hay precios configurados.</div>';
  list.querySelectorAll('[data-price-edit]').forEach(b=>b.onclick=()=>beginEditSalesPrice(b.dataset.priceEdit));
- list.querySelectorAll('[data-price-toggle]').forEach(b=>b.onclick=()=>{const p=salesPrices.find(x=>x.id===b.dataset.priceToggle);if(!p)return;p.active=p.active===false;saveSalesPrices();renderSalesPrices();renderSales()});
+ list.querySelectorAll('[data-price-toggle]').forEach(b=>b.onclick=()=>{const p=salesPrices.find(x=>x.id===b.dataset.priceToggle);if(!p)return;const old=p.active;p.active=p.active===false;if(!saveSalesPrices()){p.active=old;return}renderSalesPrices();renderSales()});
  list.querySelectorAll('[data-price-delete]').forEach(b=>b.onclick=()=>{
   const p=salesPrices.find(x=>x.id===b.dataset.priceDelete);if(!p)return;
-  const used=sales.some(s=>s.priceId===p.id);
+  const old=structuredClone(salesPrices),used=sales.some(s=>s.priceId===p.id);
   if(used){if(!confirm('Este precio tiene ventas históricas; se desactivará. ¿Continuar?'))return;p.active=false;}
   else{if(!confirm('¿Eliminar definitivamente este precio?'))return;salesPrices=salesPrices.filter(x=>x.id!==p.id);}
-  saveSalesPrices();renderSalesPrices();renderSales();toast(used?'Precio desactivado':'Precio eliminado');
+  if(!saveSalesPrices()){salesPrices=old;return}
+  renderSalesPrices();renderSales();toast(used?'Precio desactivado':'Precio eliminado');
  });
 }
 function beginEditSalesPrice(id){
@@ -1831,10 +1935,10 @@ function salesInventorySnapshot(){
  return {products:[...byProduct.values()],totalBags};
 }
 
-function renderSales(){
+function renderSales(assignPending=true){
  // Primero se compensan los pedidos pendientes con el stock recién empacado.
  // Después se calcula una sola fotografía de inventario para toda la interfaz.
- fulfillPendingProductionOrders();
+ if(assignPending)fulfillPendingProductionOrders();
  const inventory=salesInventorySnapshot();
  const {products,totalBags}=inventory;
  const list=document.getElementById('salesList');
@@ -1859,7 +1963,8 @@ function renderSales(){
 function openLotCostDetail(lotId){
  const lot=production.find(l=>l.id===lotId),record=packagingForLot(lotId);
  if(!lot||!record){toast('Lote no encontrado');return}
- const s=lotSalesSnapshot(lot,record),sold=soldPackages(lotId),remaining=Math.max(0,s.packages-sold);
+ const s=lotSalesSnapshot(lot,record);
+ const remaining=recordPresentations(record).some(p=>availablePhysicalPackages(record,p.size,lotId)>0);
  const cheeseCost=Number(lot.cheeseCostSnapshot||0),fillingCost=Number(lot.fillingCostSnapshot||0);
  const massCost=lot.massCostSnapshot!==undefined&&lot.massCostSnapshot!==null?Number(lot.massCostSnapshot):Math.max(0,Number(s.baseCost||0)-cheeseCost);
  const date=new Date(record.createdAt||lot.completedAt||lot.date).toLocaleString('es-CL');
@@ -1877,13 +1982,17 @@ function openLotCostDetail(lotId){
  <div class="purchase-summary"><b>Costo por presentación</b>${recordPresentations(record).filter(p=>Number(p.packages||0)>0).map(p=>{const costs=Array.isArray(p.packageUnitCosts)&&p.packageUnitCosts.length?p.packageUnitCosts.map(Number):[];const fallback=Number(p.unitCost??(Number(p.unitProductionCost||s.unitProductionCost||0)*Number(p.size||20)+Number(p.bagUnitCost||0)+Number(p.labelUnitCost||0)));const average=costs.length?costs.reduce((n,x)=>n+x,0)/costs.length:fallback;return `<div class="pack-metric"><span>${Number(p.packages)} bolsas × ${Number(p.size)} unid.</span><b>${money(average)} / bolsa</b></div>`}).join('')}</div>
  <div class="actions" style="margin-top:12px"><button class="btn primary" id="detailSell" ${remaining?'':'disabled'}>Vender producto</button></div>`);
  document.getElementById('closeLotDetail').onclick=closeModal;
- document.getElementById('detailSell').onclick=()=>{closeModal();openSaleDialog(lot.recipeName||'Producto')};
+ document.getElementById('detailSell').onclick=()=>{closeModal();openSaleDialog(lot.productName||lot.recipeName||'Producto')};
 }
 
 function openSaleDialog(initialProductName=null){
  const prices=salesPrices.filter(p=>p.active!==false&&[20,40].includes(Number(p.packSize)));
  if(!prices.length){toast('Primero registra precios comerciales activos');return}
- const products=[...new Set(prices.map(p=>p.productName))];let product=products.includes(initialProductName)?initialProductName:products[0],cart=[],payment='cash';
+ const products=[...new Set(prices.map(p=>p.productName))];
+ if(initialProductName&&!products.includes(initialProductName)){
+  toast('Configura un precio activo para '+initialProductName+' antes de venderlo');return;
+ }
+ let product=initialProductName||products[0],cart=[],payment='cash';
  const moneySafe=v=>money(Number(v)||0),safe=v=>esc(String(v??'')),total=()=>cart.reduce((n,x)=>n+Number(x.price.amount)*x.qty,0);
  const img40='data:image/webp;base64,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',img20='data:image/webp;base64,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';
  modal(`<div class="modalhead"><div><div class="eyebrow">Crocantoso · Caja registradora</div><h2>¿Qué desea agregar?</h2></div><button class="iconbtn" id="closeSale">×</button></div>
@@ -2078,6 +2187,8 @@ function renderSalesDispatchList(){
 function openSaleDetail(saleId){
  const sale=sales.find(s=>s.id===saleId);if(!sale)return;
  const lot=production.find(l=>l.id===sale.lotId),record=packagingForLot(sale.lotId);
+ const rebuilt=summarizeSaleSources(sale.consumedPackages||[]);
+ const sources=rebuilt.length?rebuilt:(sale.sourceAllocationsSnapshot||[]);
  const profit=sale.profitSnapshot,hasPrice=sale.revenueSnapshot!==undefined,isLast=sales.slice().sort((a,b)=>new Date(b.soldAt)-new Date(a.soldAt))[0]?.id===sale.id;
  modal(`<div class="modalhead"><div><div class="eyebrow">Venta registrada · ${esc(sale.lotCode)}</div><h2>${esc(sale.recipeName)}</h2></div><button class="iconbtn" id="closeSaleDetail">×</button></div>
  <p class="muted small">${new Date(sale.soldAt).toLocaleString('es-CL')} · ${sale.packages} paquetes · ${sale.units} unidades</p>
@@ -2091,7 +2202,7 @@ function openSaleDetail(saleId){
  <div class="cost-row"><span>Unidades cobradas</span><strong>${sale.chargedUnits??sale.units}</strong></div>
  <div class="cost-row"><span>Unidades obsequiadas</span><strong>${sale.giftUnits||0}</strong></div>
  <div class="cost-row"><span>Presentaciones consumidas</span><strong>${(sale.consumedPackages||[]).map(x=>`${x.quantity} × ${x.size} (${esc(x.stockLotCode||'lote histórico')})`).join(' · ')||'Registro anterior'}</strong></div>
- ${Array.isArray(sale.sourceAllocationsSnapshot)&&sale.sourceAllocationsSnapshot.length?`<div class="purchase-summary"><b>Procedencia de las unidades vendidas</b>${sale.sourceAllocationsSnapshot.map(x=>`<div class="pack-metric"><span>${esc(x.lotCode)} · ${x.units} unidades</span><b>${money(x.cost)}</b></div>`).join('')}</div>`:''}
+ ${sources.length?`<div class="purchase-summary"><b>Procedencia de las unidades vendidas</b>${sources.map(x=>`<div class="pack-metric"><span>${esc(x.lotCode)} · ${x.units} unidades</span><b>${money(x.cost)}</b></div>`).join('')}</div>`:''}
  <div class="cost-row"><span>Precio aplicado</span><strong>${hasPrice?money(sale.unitSalePriceSnapshot)+' / oferta':'No registrado en venta anterior'}</strong></div>
  <div class="cost-row"><span>Lista / promoción</span><strong>${hasPrice?esc(sale.priceNameSnapshot||'Precio manual'):'No disponible'}</strong></div>
  <div class="cost-row"><span>Ingreso bruto</span><strong>${hasPrice?money(sale.revenueSnapshot):'No disponible'}</strong></div>
@@ -2175,13 +2286,95 @@ function openEditor(id){
   if(!name||!baseName||!baseAmount||baseAmount<=0||!ingredients.length||ingredients.some(i=>!i.name||!Number.isFinite(i.amount)||i.amount<0)){toast('Revisa los datos de la receta');return}
   const prev=id?recipes.find(x=>x.id===id):null,tw=Number(document.getElementById('targetWeightInput').value)||null,tl=Number(document.getElementById('targetLengthInput').value)||null;
   let recipe={...(prev||{}),id:id||uid(),name,baseName,baseAmount,ingredients,targetUnitWeightG:tw,targetLengthCm:tl};
-  if(id){if(prev&&prev.name!==name)renameProduct(prev.name,name);recipes=recipes.map(x=>x.id===id?recipe:x)}else recipes.push(recipe);
-  save();activeId=recipe.id;currentBase=baseAmount;closeModal();renderCalc();toast('Formulación guardada');
+  const renaming=prev&&prev.name!==name;
+  const before=renaming?structuredClone(backupCollections()):backupCollections();
+  recipes=id?recipes.map(x=>x.id===id?recipe:x):[...recipes,recipe];
+  if(!saveTogether(()=>save()&&(!renaming||renameProduct(prev.name,name)),()=>useCollections(before)))return;
+  activeId=recipe.id;currentBase=baseAmount;closeModal();renderCalc();toast('Formulación guardada');
  };
- if(id)document.getElementById('deleteRecipe').onclick=()=>{if(!confirm('¿Eliminar esta receta?'))return;recipes=recipes.filter(x=>x.id!==id);if(!recipes.length)recipes=[structuredClone(starter)];activeId=recipes[0].id;currentBase=active().baseAmount;save();closeModal();renderCalc();toast('Formulación eliminada')};
+ if(id)document.getElementById('deleteRecipe').onclick=()=>{if(!confirm('¿Eliminar esta receta?'))return;const prior=recipes;recipes=recipes.filter(x=>x.id!==id);if(!recipes.length)recipes=[structuredClone(starter)];if(!save()){recipes=prior;return}activeId=recipes[0].id;currentBase=active().baseAmount;closeModal();renderCalc();toast('Formulación eliminada')};
 }
 
-function exportData(){let blob=new Blob([JSON.stringify({version:18,recipes,production,drafts,purchases,packs,lotCosts,cheesePurchases,fillingCatalog,fillingPurchases,productVariants,productFormats,packagingRecords,sales,salesPrices,inventoryCatalog,inventoryAdjustments,physicalCounts},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='crocantoso-kitchen-respaldo.json';a.click();URL.revokeObjectURL(url);toast('Respaldo JSON exportado')}
+function backupCollections(){
+ return {recipes,production,drafts,purchases,packs,lotCosts,cheesePurchases,fillingCatalog,fillingPurchases,productVariants,productFormats,packagingRecords,sales,salesPrices,inventoryCatalog,inventoryAdjustments,physicalCounts};
+}
+function useCollections(data){
+ ({recipes,production,drafts,purchases,packs,lotCosts,cheesePurchases,fillingCatalog,fillingPurchases,productVariants,productFormats,packagingRecords,sales,salesPrices,inventoryCatalog,inventoryAdjustments,physicalCounts}=data);
+}
+function validateBackup(data){
+ const object=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
+ const text=x=>typeof x==='string'&&x.trim().length>0;
+ const number=x=>(typeof x==='number'||text(x))&&Number.isFinite(Number(x));
+ const positive=x=>number(x)&&Number(x)>0;
+ const amount=x=>number(x)&&Number(x)>=0;
+ const count=x=>amount(x)&&Number.isInteger(Number(x));
+ const list=(rows,check)=>Array.isArray(rows)&&rows.every(row=>object(row)&&check(row));
+ const optional=(rows,check)=>rows===undefined||list(rows,check);
+ const ingredient=i=>text(i.name)&&amount(i.amount);
+ const named=x=>text(x.name);
+ const dated=x=>text(x)&&Number.isFinite(Date.parse(x));
+ const source=x=>count(x.units)&&amount(x.cost);
+ const validSources=rows=>rows===undefined||(Array.isArray(rows)&&rows.every(row=>
+  Array.isArray(row)?list(row,source):object(row)&&source(row)));
+ const checks={
+  recipes:r=>named(r)&&positive(r.baseAmount)&&list(r.ingredients,ingredient)&&r.ingredients.length,
+  production:l=>text(l.id)&&dated(l.date)&&positive(l.units)&&count(l.units)&&
+   optional(l.ingredientsUsed,ingredient)&&optional(l.fillingUsage,()=>true)&&
+   (l.defects===undefined||(count(l.defects)&&Number(l.defects)<=Number(l.units)))&&
+   optional(l.massCostDetails,()=>true),
+  drafts:d=>text(d.id)&&text(d.recipeId)&&dated(d.createdAt)&&positive(d.baseUsed)&&
+   list(d.ingredientsUsed,ingredient)&&object(d.massCost)&&amount(d.massCost.total)&&
+   optional(d.massCost.details,()=>true)&&(!d.massCost.missing||Array.isArray(d.massCost.missing)),
+  purchases:x=>text(x.ingredient)&&positive(x.quantity)&&amount(x.price),
+  packs:x=>named(x)&&text(x.id)&&amount(x.price)&&(x.kind==='roll'?positive(x.lengthM)&&positive(x.cutLengthCm):positive(x.quantity)),
+  lotCosts:x=>text(x.lotId),
+  cheesePurchases:x=>positive(x.sticks)&&amount(x.price),
+  fillingCatalog:named,
+  fillingPurchases:x=>text(x.fillingId)&&amount(x.price)&&(positive(x.weightG)||positive(x.portions)),
+  productVariants:x=>named(x)&&list(x.fillings,f=>text(f.fillingId)),
+  productFormats:x=>named(x)&&text(x.recipeId),
+  packagingRecords:r=>text(r.lotId)&&count(r.packages)&&
+   optional(r.presentations,x=>positive(x.size)&&count(x.packages)&&validSources(x.packageSources)&&
+    optional(x.packagePackagingSnapshots,()=>true)&&(!x.packageUnitCosts||Array.isArray(x.packageUnitCosts)))&&
+   optional(r.pooledSourceAllocations,source),
+  sales:x=>dated(x.soldAt)&&positive(x.packages)&&count(x.packages)&&
+   optional(x.consumedPackages,c=>positive(c.size)&&count(c.quantity)&&validSources(c.packageSources))&&
+   optional(x.stockLotsSnapshot,()=>true)&&optional(x.sourceAllocationsSnapshot,source),
+  salesPrices:x=>named(x)&&text(x.productName)&&positive(x.packSize)&&positive(x.amount),
+  inventoryCatalog:x=>named(x)&&text(x.id),
+  inventoryAdjustments:x=>text(x.itemId)&&number(x.delta),
+  physicalCounts:x=>text(x.id)&&dated(x.date)
+ };
+ const raw=Array.isArray(data)?{recipes:data}:data;
+ if(!object(raw)||!Array.isArray(raw.recipes)||!raw.recipes.length)throw Error();
+ if(raw.version!==undefined&&(!count(raw.version)||Number(raw.version)>18))throw Error();
+ const keys=Object.keys(checks),present=keys.filter(k=>k in raw);
+ const recipesOnly=present.length===1;
+ // Un respaldo actual incompleto puede ser una exportación truncada.
+ if(Number(raw.version)===18&&present.length!==keys.length)throw Error();
+ for(const k of present){
+  if(!list(raw[k],checks[k]))throw Error();
+  const ids=raw[k].map(x=>x.id).filter(id=>id!=null);
+  if(new Set(ids).size!==ids.length)throw Error();
+ }
+ // Una versión anterior puede carecer de colecciones. Nunca vaciarlas por omisión.
+ const next=structuredClone(backupCollections());
+ for(const k of present)next[k]=raw[k];
+ next.recipes=next.recipes.map(r=>({...r,id:r.id||uid()}));
+ if(recipesOnly)return {next,recipesOnly,partial:true};
+ const lots=new Set(next.production.map(l=>l.id));
+ if(next.packagingRecords.some(r=>!lots.has(r.lotId))||next.lotCosts.some(x=>!lots.has(x.lotId)))throw Error();
+ return {next,recipesOnly,partial:present.length!==keys.length};
+}
+function refreshAfterRestore(){
+ renderCosts();renderCalc();renderProduction();renderPacking();renderSalesPrices();
+ renderSales(false);renderRegistry();populateReportProducts();renderReport();renderImprove();
+}
+function persistCollections(){
+ return save()&&saveProduction()&&saveSales()&&saveSalesPrices()&&saveDrafts()&&
+  saveCheesePurchases()&&saveFillingData()&&persistCosts()&&saveInventoryMeta();
+}
+function exportData(){let blob=new Blob([JSON.stringify({version:18,...backupCollections()},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='crocantoso-kitchen-respaldo.json';a.click();URL.revokeObjectURL(url);toast('Respaldo JSON exportado')}
 function openSettings(){
  modal(`<div class="modalhead"><h2>Respaldo y datos</h2><button class="iconbtn" id="closeSettings">×</button></div>
   <p class="muted small">Exporta o restaura tus datos en formato JSON compatible con versiones anteriores.</p>
@@ -2194,22 +2387,27 @@ function openSettings(){
  document.getElementById('importFile').onchange=async e=>{
   try{
    if(!e.target.files||!e.target.files[0])return;
-   let data=JSON.parse(await e.target.files[0].text());
-   let importedRecipes=Array.isArray(data)?data:data.recipes;
-   if(!Array.isArray(importedRecipes)||!importedRecipes.length||importedRecipes.some(r=>!r.name||!Array.isArray(r.ingredients)))throw Error();
-   if(!confirm(`Se cargarán ${importedRecipes.length} formulaciones y los registros del archivo. ¿Continuar?`)){e.target.value='';return}
-   const before={recipes,production,drafts,purchases,packs,lotCosts,cheesePurchases,fillingCatalog,fillingPurchases,productVariants,productFormats,packagingRecords,sales,salesPrices,inventoryCatalog,inventoryAdjustments,physicalCounts,activeId,currentBase,activeDraftId};
-   if(!Array.isArray(data)&&Object.keys(before).some(k=>Array.isArray(before[k])&&k in data&&!Array.isArray(data[k])))throw Error();
-   recipes=importedRecipes.map(r=>({...r,id:r.id||uid()}));
-   if(!Array.isArray(data)){
-    if(Array.isArray(data.production))production=data.production;
-    purchases=Array.isArray(data.purchases)?data.purchases:[];packs=Array.isArray(data.packs)?data.packs:[];lotCosts=Array.isArray(data.lotCosts)?data.lotCosts:[];drafts=Array.isArray(data.drafts)?data.drafts:[];cheesePurchases=Array.isArray(data.cheesePurchases)?data.cheesePurchases:[];fillingCatalog=Array.isArray(data.fillingCatalog)?data.fillingCatalog:[];fillingPurchases=Array.isArray(data.fillingPurchases)?data.fillingPurchases:[];productVariants=Array.isArray(data.productVariants)?data.productVariants:[];productFormats=Array.isArray(data.productFormats)?data.productFormats:[];packagingRecords=Array.isArray(data.packagingRecords)?data.packagingRecords:[];sales=Array.isArray(data.sales)?data.sales:[];salesPrices=Array.isArray(data.salesPrices)?data.salesPrices:[];inventoryCatalog=Array.isArray(data.inventoryCatalog)?data.inventoryCatalog:inventoryCatalog;inventoryAdjustments=Array.isArray(data.inventoryAdjustments)?data.inventoryAdjustments:[];physicalCounts=Array.isArray(data.physicalCounts)?data.physicalCounts:[];
-    activeDraftId=drafts[0]?.id||null;
-   }
-   activeId=recipes[0].id;currentBase=active().baseAmount;
-   if(!saveTogether(()=>save()&&(Array.isArray(data)||(saveProduction()&&saveSales()&&saveSalesPrices()&&saveDrafts()&&saveCheesePurchases()&&saveFillingData()&&persistCosts()&&saveInventoryMeta())),()=>{({recipes,production,drafts,purchases,packs,lotCosts,cheesePurchases,fillingCatalog,fillingPurchases,productVariants,productFormats,packagingRecords,sales,salesPrices,inventoryCatalog,inventoryAdjustments,physicalCounts,activeId,currentBase,activeDraftId}=before)})){e.target.value='';return}
-   closeModal();renderCalc();renderProduction();renderPacking();renderSales();renderRegistry();renderCosts();renderFillingManagement();toast('Respaldo importado');
-  }catch{toast('Archivo no válido')}
+   const {next,recipesOnly,partial}=validateBackup(JSON.parse(await e.target.files[0].text()));
+   const scope=recipesOnly?'Solo se reemplazarán las formulaciones.':partial?
+    'Se reemplazarán las colecciones incluidas. Se conservarán las ausentes.':
+    'Se reemplazarán todos los datos locales, incluidas las ventas y compras.';
+   if(!confirm(scope+' Se cargarán '+next.recipes.length+' formulaciones. ¿Continuar?'))return;
+   const before=backupCollections(),selection={activeId,currentBase,activeDraftId,editingSalesPriceId};
+   const ok=saveTogether(()=>{
+    useCollections(next);
+    activeId=recipes[0].id;currentBase=active().baseAmount;activeDraftId=drafts[0]?.id||null;
+    editingSalesPriceId=null;
+    // Verificar el estado completo y sus vistas dentro de la operación reversible.
+    refreshAfterRestore();
+    return recipesOnly?save()&&saveInventoryMeta():persistCollections();
+   },()=>{
+    useCollections(before);
+    ({activeId,currentBase,activeDraftId,editingSalesPriceId}=selection);
+    refreshAfterRestore();
+   });
+   if(ok){closeModal();toast('Respaldo importado')}
+  }catch{toast('Archivo no válido. Comprueba el formato y la versión del respaldo.')}
+  finally{e.target.value=''}
  };
 }
 function openClearTestData(){
@@ -2222,9 +2420,10 @@ function openClearTestData(){
  button.onclick=()=>{if(input.value.trim().toUpperCase()!=='BORRAR')return;clearOperationalTestData()};
 }
 function clearOperationalTestData(){
+ const before=backupCollections(),priorDraft=activeDraftId;
  production=[];drafts=[];purchases=[];packs=[];lotCosts=[];cheesePurchases=[];fillingPurchases=[];productVariants=[];productFormats=[];packagingRecords=[];sales=[];salesPrices=[];inventoryAdjustments=[];physicalCounts=[];activeDraftId=null;
- saveProduction();saveDrafts();saveCheesePurchases();saveFillingData();persistCosts();saveSales();saveSalesPrices();safeSet('crocantoso_inventory_adjustments','[]');safeSet('crocantoso_physical_counts','[]');
- activeId=recipes[0]?.id||starter.id;currentBase=active()?.baseAmount||starter.baseAmount;save();closeModal();
+ if(!saveTogether(persistCollections,()=>{useCollections(before);activeDraftId=priorDraft}))return;
+ activeId=recipes[0]?.id||starter.id;currentBase=active()?.baseAmount||starter.baseAmount;closeModal();
  renderCalc();renderProduction();renderPacking();renderSalesPrices();renderSales();renderRegistry();populateReportProducts();renderReport();renderCosts();renderFillingManagement();toast('Datos de prueba eliminados');
 }
 
@@ -2251,12 +2450,14 @@ document.getElementById('saveSalesPrice').onclick=()=>{
  if(!productName||!name||![20,40].includes(packSize)||!Number.isFinite(amount)||amount<=0){toast('Completa los datos del precio');return}
  if(!valid){toast('Faltan costos base para evaluar margen');return}
  if(margin<=20&&!confirm(`Margen proyectado ${margin.toFixed(1)}%. ¿Guardar de todos modos?`))return;
+ const priorPrices=structuredClone(salesPrices);
  const values={productName,name,packSize,amount,isPromo,bonusUnits,active:true,marginAtCreation:margin,costAtCreation:Number(preview.dataset.cost),updatedAt:new Date().toISOString()};
  if(editingSalesPriceId){
   const existing=salesPrices.find(x=>x.id===editingSalesPriceId);if(!existing)return;
   Object.assign(existing,values);
  }else salesPrices.push({id:uid(),...values,createdAt:new Date().toISOString()});
- editingSalesPriceId=null;saveSalesPrices();
+ if(!saveSalesPrices()){salesPrices=priorPrices;return}
+ editingSalesPriceId=null;
  document.getElementById('priceName').value='';document.getElementById('priceAmount').value='';document.getElementById('priceIsPromo').checked=false;document.getElementById('priceBonusUnits').value='0';document.getElementById('priceBonusWrap').classList.add('hidden');document.getElementById('saveSalesPrice').textContent='＋ Guardar precio';
  renderSalesPrices();renderSales();toast('Precio guardado');
 };
@@ -2280,7 +2481,7 @@ document.getElementById('startProduction').onclick=()=>{
  const draft={id:uid(),recipeId:r.id,recipeName:r.name,baseName:r.baseName,baseUsed:currentBase,ingredientsUsed,recipeSnapshot:JSON.parse(JSON.stringify(r)),massCost,createdAt:new Date().toISOString(),stage:'dough'};
  drafts.push(draft);if(!saveDrafts()){drafts.pop();return}activeDraftId=draft.id;showTab('production');renderProduction();toast('Lote iniciado en Producción');
 };
-document.getElementById('draftSelector').onchange=e=>{activeDraftId=e.target.value;renderDraftProduction();renderVariantUsage()};
+document.getElementById('draftSelector').onchange=e=>{activeDraftId=e.target.value;renderProductionVariants();renderDraftProduction()};
 ['productionUnits','productionDefects','productionDoughWaste','productionUnitWeight','productionLength','productionLabor','productionEnergy','productionWater'].forEach(id=>document.getElementById(id).addEventListener('input',renderDraftProduction));
 
 document.getElementById('saveProduction').onclick=()=>{
@@ -2291,13 +2492,13 @@ document.getElementById('saveProduction').onclick=()=>{
  const selectedFormat=productFormats.find(f=>f.id===selectedVariant?.formatId)||null;
  if(selectedFormat&&selectedFormat.recipeId!==draft.recipeId){toast('El formato seleccionado utiliza otra receta de masa. Inicia el lote con la receta correspondiente.');return}
  if(selectedVariant&&(selectedVariant.fillings||[]).some(x=>!(Number(x.gramsPerUnit)>0))){toast('Esta composición fue creada con el sistema anterior de porciones. Vuelve a configurarla indicando gramos por unidad.');return}
- const fillingUsage=(selectedVariant?.fillings||[]).map(x=>{const f=fillingCatalog.find(z=>z.id===x.fillingId);return {fillingId:x.fillingId,name:f?.name||'Relleno',gramsPerUnit:Number(x.gramsPerUnit||0),grams:units*Number(x.gramsPerUnit||0),unitCost:fillingUnitCost(x.fillingId)}});
+ const fillingUsage=combinedFillings(selectedVariant?.fillings).map(x=>{const f=fillingCatalog.find(z=>z.id===x.fillingId);return {fillingId:x.fillingId,name:f?.name||'Relleno',gramsPerUnit:Number(x.gramsPerUnit||0),grams:units*Number(x.gramsPerUnit||0),unitCost:fillingUnitCost(x.fillingId)}});
  const shortages=fillingUsage.filter(x=>{const f=fillingCatalog.find(z=>z.id===x.fillingId);return !f||x.grams>fillingStock(f).left});
  if(shortages.length){toast('Stock insuficiente de relleno: '+shortages.map(x=>x.name).join(', '));return}
  if(fillingUsage.some(x=>x.unitCost===null)){toast('Registra una compra en gramos para cada relleno de esta composición antes de producir');return}
  const fillingCostSnapshot=fillingUsage.reduce((n,x)=>n+x.grams*(x.unitCost||0),0);
  const fillingWeightPerUnit=fillingUsage.reduce((n,x)=>n+x.gramsPerUnit,0),doughWeightPerUnit=unitWeightG!==null?Math.max(0,unitWeightG-fillingWeightPerUnit):null,estimatedDoughUse=doughWeightPerUnit===null?null:doughWeightPerUnit*units;
- const run={id:draft.id,lotCode:nextLotCode(),recipeId:draft.recipeId,recipeName:draft.recipeName,baseName:draft.baseName,baseUsed:draft.baseUsed,units,lengthCm,unitWeightG,defects,doughWasteG,productFormatId:selectedFormat?.id||null,productFormatName:selectedFormat?.name||'Tequeño tradicional',productVariantId:selectedVariant?.id||null,productName:selectedVariant?`${selectedFormat?.name||'Formato'} · ${selectedVariant.name}`:(selectedFormat?.name||'Tequeño tradicional'),fillingUsage,fillingCostSnapshot,fillingWeightPerUnit,doughWeightPerUnit,estimatedDoughUse,cheesePurchasesSnapshot:cheesePurchases.map(p=>({...p})),massCostSnapshot:draft.massCost.total,massCostDetails:draft.massCost.details,missingMassPrices:draft.massCost.missing,notes,kaizenNote,plannedUnits:plannedUnitsFor(draft.recipeId,draft.baseUsed),date:(()=>{const v=document.getElementById('productionDate').value,t=v?new Date(v):null;return t&&!isNaN(t)?t.toISOString():draft.createdAt})(),startedAt:draft.createdAt,completedAt:new Date().toISOString(),ingredientsUsed:draft.ingredientsUsed,recipeSnapshot:draft.recipeSnapshot,stage:'packaging'};
+ const run={id:draft.id,lotCode:nextLotCode(),recipeId:draft.recipeId,recipeName:draft.recipeName,baseName:draft.baseName,baseUsed:draft.baseUsed,units,lengthCm,unitWeightG,defects,doughWasteG,productFormatId:selectedFormat?.id||null,productFormatName:selectedFormat?.name||'Tequeño tradicional',productVariantId:selectedVariant?.id||null,productName:selectedVariant?`${selectedFormat?.name||'Formato'} · ${selectedVariant.name}`:TRADITIONAL_PRODUCT,fillingUsage,fillingCostSnapshot,fillingWeightPerUnit,doughWeightPerUnit,estimatedDoughUse,cheesePurchasesSnapshot:cheesePurchases.map(p=>({...p})),massCostSnapshot:draft.massCost.total,massCostDetails:draft.massCost.details,missingMassPrices:draft.massCost.missing,notes,kaizenNote,plannedUnits:plannedUnitsFor(draft.recipeId,draft.baseUsed),date:(()=>{const v=document.getElementById('productionDate').value,t=v?new Date(v):null;return t&&!isNaN(t)?t.toISOString():draft.createdAt})(),startedAt:draft.createdAt,completedAt:new Date().toISOString(),ingredientsUsed:draft.ingredientsUsed,recipeSnapshot:draft.recipeSnapshot,stage:'packaging'};
  const prior={production:production.slice(),lotCosts:lotCosts.slice(),drafts,activeDraftId};
  production.push(run);
  {const now=new Date().toISOString(),entry={lotId:run.id,packId:null,packCost:0,water:waterCost,energy:energyCost,labor:laborCost,ingredientCostSnapshot:draft.massCost.total,updatedAt:now,closedAt:now},idx=lotCosts.findIndex(x=>x.lotId===run.id);if(idx>=0)lotCosts[idx]=entry;else lotCosts.push(entry)}
@@ -2314,9 +2515,10 @@ document.getElementById('clearProduction').onclick=()=>{
  const deletable=runs.filter(l=>!locked.includes(l));
  if(!deletable.length){toast('Los lotes tienen ventas asociadas y no se pueden borrar');return}
  if(!confirm(`Se borrarán ${deletable.length} lote(s) sin ventas. ¿Continuar?`))return;
- const ids=new Set(deletable.map(l=>l.id));
+ const ids=new Set(deletable.map(l=>l.id)),before=backupCollections();
  production=production.filter(x=>!ids.has(x.id));packagingRecords=packagingRecords.filter(r=>!ids.has(r.lotId));lotCosts=lotCosts.filter(c=>!ids.has(c.lotId));
- saveProduction();persistCosts();renderProduction();renderPacking();renderSales();renderCosts();renderFillingManagement();toast('Historial borrado');
+ if(!saveTogether(()=>saveProduction()&&persistCosts(),()=>useCollections(before)))return;
+ renderProduction();renderPacking();renderSales();renderCosts();renderFillingManagement();toast('Historial borrado');
 };
 
 function recipeText(){let r=active(),factor=currentBase/r.baseAmount,total=r.ingredients.reduce((sum,i)=>sum+i.amount*factor,0),lines=[r.name,`Base: ${formatQty(currentBase,'g')} de ${r.baseName}`,'','Ingrediente | Cantidad | % harina | % masa'];r.ingredients.forEach(i=>{let v=i.amount*factor,baker=(i.amount/r.baseAmount)*100,mass=total>0?(v/total)*100:0;lines.push(`${i.name} | ${formatQty(v)} | ${baker.toLocaleString('es-CL',{maximumFractionDigits:2})}% | ${mass.toLocaleString('es-CL',{maximumFractionDigits:2})}%`)});lines.push('',`Peso total de masa: ${formatQty(total)}`);return lines.join('\n')}
@@ -2336,14 +2538,15 @@ document.getElementById('savePurchase').onclick=()=>{
  if(entries.some(x=>!x.quantity||x.quantity<=0||!Number.isFinite(x.price)||x.price<0||(x.isEgg&&(!Number.isFinite(x.gramsPerUnit)||x.gramsPerUnit<=0)))){toast('Completa cantidades, precio y peso comestible por huevo');return}
  const subtotal=entries.reduce((a,x)=>a+x.price,0);
  const backup=purchases.slice();entries.forEach(x=>{const allocated=subtotal>0?transport*(x.price/subtotal):transport/entries.length;purchases.push({id:uid(),recipeId:document.getElementById('costRecipe').value,ingredient:x.isEgg?'Huevo batido':x.name,itemId:x.itemId,quantity:x.baseQuantity,physicalUnits:x.physicalUnits,gramsPerUnit:x.gramsPerUnit,isEggPurchase:x.isEgg,price:x.price,transport:allocated,expiry:x.expiry,presentation:x.presentation,date:document.getElementById('purchaseDate').value||localDate()})});
- if(!persistCosts()){purchases=backup;return;}
+ if(!saveTogether(persistCosts,()=>{purchases=backup}))return;
  rows.forEach(row=>{row.querySelector('.buy-check').checked=false;row.querySelector('.buy-quantity').value='';row.querySelector('.buy-price').value='';row.open=false});document.getElementById('includeTransport').checked=false;document.getElementById('transportFields').classList.add('hidden');document.getElementById('purchaseTransport').value='0';updatePurchaseTotal();renderCosts();renderFillingManagement();toast(`${entries.length} ingrediente(s) registrados`);
 };
 document.getElementById('saveCheesePurchase').onclick=()=>{
  const weight=Number(document.getElementById('cheesePieceWeight').value),price=Number(document.getElementById('cheesePiecePrice').value),transport=Number(document.getElementById('cheesePieceTransport').value)||0,sticks=Number(document.getElementById('cheeseStickCount').value),waste=Number(document.getElementById('cheeseWaste').value)||0;
  if(weight<=0||price<0||transport<0||!Number.isInteger(sticks)||sticks<=0||waste<0||waste>weight){toast('Revisa peso, precio, bastoncitos y merma');return}
  cheesePurchases.push({id:uid(),weight,price,transport,sticks,waste,date:document.getElementById('cheesePurchaseDate').value||localDate(),createdAt:new Date().toISOString()});
- saveCheesePurchases();['cheesePieceWeight','cheesePiecePrice','cheeseStickCount'].forEach(id=>document.getElementById(id).value='');document.getElementById('cheesePieceTransport').value='0';document.getElementById('cheeseWaste').value='0';renderCosts();renderFillingManagement();toast('Compra de queso registrada');
+ if(!saveCheesePurchases()){cheesePurchases.pop();return}
+ ['cheesePieceWeight','cheesePiecePrice','cheeseStickCount'].forEach(id=>document.getElementById(id).value='');document.getElementById('cheesePieceTransport').value='0';document.getElementById('cheeseWaste').value='0';renderCosts();renderFillingManagement();toast('Compra de queso registrada');
 };
 
 document.getElementById('createFilling').onclick=()=>{
@@ -2352,14 +2555,14 @@ document.getElementById('createFilling').onclick=()=>{
  if(fillingCatalog.some(f=>normIng(f.name)===normIng(name))){toast('Ya existe un relleno con ese nombre');return}
  const item={id:uid(),name,baseUnit:'g',createdAt:new Date().toISOString()};fillingCatalog.push(item);
  const inv={id:uid(),name,category:'filling',baseUnit:'g',fillingId:item.id,createdAt:new Date().toISOString()};inventoryCatalog.push(inv);item.inventoryItemId=inv.id;
- if(!saveFillingData()||!saveInventoryMeta())return;
+ if(!saveTogether(()=>saveFillingData()&&saveInventoryMeta(),()=>{fillingCatalog.pop();inventoryCatalog.pop()}))return;
  document.getElementById('newFillingName').value='';renderCosts();renderFillingManagement();toast('Relleno creado; inventario en gramos');
 };
 document.getElementById('createProductFormat').onclick=()=>{
  const name=document.getElementById('formatName').value.trim(),recipeId=document.getElementById('formatRecipe').value,lengthCm=Number(document.getElementById('formatLength').value)||null;
  if(!name||!recipeId){toast('Indica el nombre del formato y su receta de masa');return}
  if(productFormats.some(f=>normIng(f.name)===normIng(name))){toast('Ya existe un formato con ese nombre');return}
- productFormats.push({id:uid(),name,recipeId,lengthCm,createdAt:new Date().toISOString()});if(!saveFillingData())return;
+ productFormats.push({id:uid(),name,recipeId,lengthCm,createdAt:new Date().toISOString()});if(!saveTogether(saveFillingData,()=>productFormats.pop()))return;
  document.getElementById('formatName').value='';document.getElementById('formatLength').value='';renderFillingManagement();toast('Formato creado');
 };
 document.getElementById('createProductVariant').onclick=()=>{
@@ -2368,8 +2571,8 @@ document.getElementById('createProductVariant').onclick=()=>{
  if(!name||!formatId||!fillings.length){toast('Completa formato, nombre y al menos un relleno con gramos por unidad');return}
  if(productVariants.some(v=>v.formatId===formatId&&normIng(v.name)===normIng(name))){toast('Ya existe esa composición para el formato');return}
  if(fillings.some(x=>!fillingCatalog.some(f=>f.id===x.fillingId))){toast('Hay un relleno que ya no está disponible');return}
- productVariants.push({id:uid(),name,formatId,fillings,createdAt:new Date().toISOString()});
- if(!saveFillingData())return;
+ productVariants.push({id:uid(),name,formatId,fillings:combinedFillings(fillings),createdAt:new Date().toISOString()});
+ if(!saveTogether(saveFillingData,()=>productVariants.pop()))return;
  document.getElementById('variantName').value='';document.querySelectorAll('#variantFillingRows .variant-fill-id').forEach(x=>x.value='');document.querySelectorAll('#variantFillingRows .variant-fill-qty').forEach(x=>x.value='');
  renderFillingManagement();renderSalesPrices();toast('Composición comercial creada');
 };
@@ -2377,11 +2580,11 @@ document.getElementById('saveFillingPurchase').onclick=()=>{
  const filling=fillingCatalog.find(f=>f.id===document.getElementById('fillingPurchaseItem').value),weight=Number(document.getElementById('fillingPurchaseWeight').value)||0,waste=Number(document.getElementById('fillingPurchaseWaste').value)||0,price=Number(document.getElementById('fillingPurchasePrice').value),transport=Number(document.getElementById('fillingPurchaseTransport').value)||0,date=document.getElementById('fillingPurchaseDate').value||localDate();
  if(!filling||weight<=0||!Number.isFinite(weight)||!Number.isFinite(price)||price<0||transport<0||waste<0||waste>=weight){toast('Revisa relleno, peso comprado, precio y merma');return}
  fillingPurchases.push({id:uid(),fillingId:filling.id,fillingName:filling.name,weightG:weight,wasteG:waste,price,transport,date,createdAt:new Date().toISOString()});
- if(!saveFillingData())return;
+ if(!saveTogether(saveFillingData,()=>fillingPurchases.pop()))return;
  ['fillingPurchaseWeight','fillingPurchasePrice'].forEach(id=>document.getElementById(id).value='');document.getElementById('fillingPurchaseWaste').value='0';document.getElementById('fillingPurchaseTransport').value='0';
  renderCosts();renderFillingManagement();toast(`Compra de ${filling.name} registrada: ${fmtG(weight-waste)} g netos`);
 };
-document.getElementById('productionVariant').onchange=renderVariantUsage;
+document.getElementById('productionVariant').onchange=renderDraftProduction;
 document.getElementById('productionUnits').addEventListener('input',renderVariantUsage);
 
 document.getElementById('savePack').onclick=()=>{
@@ -2391,27 +2594,29 @@ document.getElementById('savePack').onclick=()=>{
  if(kind==='roll'){item.widthCm=Number(document.getElementById('packWidth').value);item.lengthM=Number(document.getElementById('packLength').value);item.cutLengthCm=Number(document.getElementById('packCutLength').value);if(item.widthCm<=0||item.lengthM<=0||item.cutLengthCm<=0){toast('Revisa dimensiones del rollo');return}item.quantity=packUsableCount(item)}
  else if(kind==='label'){item.widthMm=Number(document.getElementById('labelWidth').value);item.heightMm=Number(document.getElementById('labelHeight').value);item.quantity=Number(document.getElementById('packQuantity').value);if(item.widthMm<=0||item.heightMm<=0||item.quantity<=0){toast('Revisa medidas y cantidad');return}}
  else{item.quantity=Number(document.getElementById('packUnitQuantity').value);if(item.quantity<=0){toast('Indica cantidad');return}}
- packs.push(item);persistCosts();document.getElementById('packName').value='';document.getElementById('packPrice').value='';document.getElementById('packTransport').value='0';renderCosts();renderPacking();toast('Material registrado');
+ packs.push(item);
+ if(!saveTogether(persistCosts,()=>packs.pop()))return;
+ document.getElementById('packName').value='';document.getElementById('packPrice').value='';document.getElementById('packTransport').value='0';renderCosts();renderPacking();toast('Material registrado');
 };
 
 document.getElementById('saveCatalogItem').onclick=()=>{
  const name=document.getElementById('catalogName').value.trim(),category=document.getElementById('catalogCategory').value,baseUnit=document.getElementById('catalogMeasure').value,packQty=Number(document.getElementById('catalogPackQty').value)||null,packUnit=document.getElementById('catalogPackUnit').value;
  if(!name){toast('Escribe el nombre del artículo');return}
  if(inventoryCatalog.some(i=>normIng(i.name)===normIng(name))){toast('Ya existe un artículo con ese nombre');return}
- inventoryCatalog.push({id:uid(),name,category,baseUnit,packQty,packUnit,createdAt:new Date().toISOString()});if(!saveInventoryMeta())return;document.getElementById('catalogName').value='';document.getElementById('catalogPackQty').value='';renderCosts();renderFillingManagement();toast('Artículo creado');
+ inventoryCatalog.push({id:uid(),name,category,baseUnit,packQty,packUnit,createdAt:new Date().toISOString()});if(!saveTogether(saveInventoryMeta,()=>inventoryCatalog.pop()))return;document.getElementById('catalogName').value='';document.getElementById('catalogPackQty').value='';renderCosts();renderFillingManagement();toast('Artículo creado');
 };
 document.getElementById('saveInventoryAdjustment').onclick=()=>{
  const item=inventoryCatalog.find(i=>i.id===document.getElementById('adjustItem').value),qty=Number(document.getElementById('adjustQuantity').value),direction=document.getElementById('adjustDirection').value,reason=document.getElementById('adjustReason').value,note=document.getElementById('adjustNote').value.trim();
  if(!item||!Number.isFinite(qty)||qty<=0||!note){toast('Selecciona artículo, cantidad y explica el motivo');return}
  const delta=direction==='out'?-qty:qty,available=catalogStock(item);if(delta<0&&qty>available){toast(`Stock insuficiente: solo hay ${available} ${item.baseUnit}`);return}
- const labels={purchase_error:'Corrección de compra',waste:'Merma / producto dañado',handling:'Accidente de manipulación',spoilage:'Vencimiento / almacenamiento',count:'Inventario físico',other:'Otro'};inventoryAdjustments.push({id:uid(),itemId:item.id,itemName:item.name,delta,unit:item.baseUnit||'g',reason,reasonLabel:labels[reason],note,date:new Date().toISOString(),type:'manual'});if(!saveInventoryMeta())return;document.getElementById('adjustQuantity').value='';document.getElementById('adjustNote').value='';renderCosts();renderFillingManagement();toast('Ajuste registrado con trazabilidad');
+ const labels={purchase_error:'Corrección de compra',waste:'Merma / producto dañado',handling:'Accidente de manipulación',spoilage:'Vencimiento / almacenamiento',count:'Inventario físico',other:'Otro'};inventoryAdjustments.push({id:uid(),itemId:item.id,itemName:item.name,delta,unit:item.baseUnit||'g',reason,reasonLabel:labels[reason],note,date:new Date().toISOString(),type:'manual'});if(!saveTogether(saveInventoryMeta,()=>inventoryAdjustments.pop()))return;document.getElementById('adjustQuantity').value='';document.getElementById('adjustNote').value='';renderCosts();renderFillingManagement();toast('Ajuste registrado con trazabilidad');
 };
 document.getElementById('savePhysicalCount').onclick=()=>{
  const inputs=[...document.querySelectorAll('.physical-count-input')].filter(x=>x.value.trim()!=='');if(!inputs.length){toast('Ingresa al menos una cantidad física');return}
  const changes=[];for(const input of inputs){const item=inventoryCatalog.find(i=>i.id===input.dataset.item),count=Number(input.value);if(!item||!Number.isFinite(count)||count<0){toast('Revisa las cantidades del conteo');return}const current=catalogStock(item),delta=count-current;if(Math.abs(delta)>0.000001)changes.push({item,delta,count,current})}
  if(!changes.length){toast('El inventario físico coincide con el sistema');return}
  if(!confirm(`Se registrarán ${changes.length} diferencia(s) como ajustes de inventario físico. ¿Confirmas?`))return;
- const now=new Date().toISOString(),countId=uid();changes.forEach(x=>inventoryAdjustments.push({id:uid(),itemId:x.item.id,itemName:x.item.name,delta:x.delta,unit:x.item.baseUnit||'g',reason:'count',reasonLabel:'Conciliación de inventario físico',note:`Conteo: ${x.count}; sistema antes: ${x.current}`,date:now,type:'physical-count',countId}));physicalCounts.push({id:countId,date:now,items:inputs.length,differences:changes.length});if(!saveInventoryMeta())return;renderCosts();renderFillingManagement();toast(`Inventario conciliado: ${changes.length} diferencia(s)`);
+ const now=new Date().toISOString(),countId=uid();changes.forEach(x=>inventoryAdjustments.push({id:uid(),itemId:x.item.id,itemName:x.item.name,delta:x.delta,unit:x.item.baseUnit||'g',reason:'count',reasonLabel:'Conciliación de inventario físico',note:`Conteo: ${x.count}; sistema antes: ${x.current}`,date:now,type:'physical-count',countId}));physicalCounts.push({id:countId,date:now,items:inputs.length,differences:changes.length});if(!saveTogether(saveInventoryMeta,()=>{physicalCounts.pop();inventoryAdjustments.splice(-changes.length)}))return;renderCosts();renderFillingManagement();toast(`Inventario conciliado: ${changes.length} diferencia(s)`);
 };
 document.getElementById('costLot').onchange=renderLotCostResult;
 document.getElementById('saveLotCost').onclick=()=>{
@@ -2419,10 +2624,11 @@ document.getElementById('saveLotCost').onclick=()=>{
  if(!lot){toast('Selecciona un lote');return}
  if(packagingForLot(lotId)){toast('Este lote ya está empacado y cerrado');return}
  if(water<0||energy<0||labor<0){toast('Los costos no pueden ser negativos');return}
- const prior=lotCosts.find(x=>x.lotId===lotId)||{};
+ const priorCosts=lotCosts.slice(),prior=lotCosts.find(x=>x.lotId===lotId)||{};
  const entry={lotId,packId:prior.packId||null,packCost:prior.packCost||0,water,energy,labor,ingredientCostSnapshot:lotIngredientCost(lot),updatedAt:new Date().toISOString()};
  const idx=lotCosts.findIndex(x=>x.lotId===lotId);if(idx>=0)lotCosts[idx]=entry;else lotCosts.push(entry);
- persistCosts();renderLotCostResult();renderCostOverview();toast('Costos del lote actualizados');
+ if(!saveTogether(persistCosts,()=>{lotCosts=priorCosts}))return;
+ renderLotCostResult();renderCostOverview();toast('Costos del lote actualizados');
 };
 
 document.getElementById('packKind').onchange=renderPackKind;
@@ -2491,7 +2697,7 @@ function renameProduct(oldName,newName){
  drafts.forEach(d=>{if(d.recipeName===oldName)d.recipeName=newName});
  salesPrices.forEach(p=>{if(p.productName===oldName)p.productName=newName});
  sales.forEach(x=>{if(x.recipeName===oldName)x.recipeName=newName;if(x.productName===oldName)x.productName=newName});
- saveProduction();saveDrafts();saveSalesPrices();saveSales();
+ return saveProduction()&&saveDrafts()&&saveSalesPrices()&&saveSales();
 }
 function saveInventoryMeta(){return safeSet('crocantoso_inventory_catalog',JSON.stringify(inventoryCatalog))&&safeSet('crocantoso_inventory_adjustments',JSON.stringify(inventoryAdjustments))&&safeSet('crocantoso_physical_counts',JSON.stringify(physicalCounts))}
 function ensureInventoryCatalog(){
@@ -2698,7 +2904,8 @@ function renderImprove(){
 }
 document.getElementById('improveRecipe').onchange=renderImprove;
 
-ensureInventoryCatalog();saveInventoryMeta();linkLabels();renderFlowStrip();renderCalc();
+if(!navigator.locks)initializeStorage();
+linkLabels();renderFlowStrip();renderCalc();
 </script>
 <script>
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
